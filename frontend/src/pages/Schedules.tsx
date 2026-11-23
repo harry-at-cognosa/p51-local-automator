@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { Container, Table, Button, Modal, Form, Alert } from "react-bootstrap";
 import axiosClient from "../api/axiosClient";
 import { useAuthStore } from "../stores/useAuthStore";
+import { ALL_GROUPS, useGroupContextStore } from "../stores/useGroupContextStore";
 import EditScheduleModal from "../components/EditScheduleModal";
 
 interface ScheduleListItem {
@@ -162,8 +163,15 @@ function formatFireTime(iso: string | null): string {
 export default function Schedules() {
   const navigate = useNavigate();
   const auth = useAuthStore();
+  const groupSelection = useGroupContextStore((s) => s.selected);
+  // All-groups is view-only by construction (require_concrete_group 409s every
+  // write), so the per-row write affordances are disabled here rather than
+  // offered and allowed to fail silently.
+  const viewingAllGroups = groupSelection === ALL_GROUPS;
+  const allGroupsHint = "Select a group first — schedules can only be changed while acting as their group.";
   const [items, setItems] = useState<ScheduleListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Modal state — editing an existing schedule
   const [editing, setEditing] = useState<ScheduleListItem | null>(null);
@@ -209,14 +217,31 @@ export default function Schedules() {
       });
   };
 
+  const describeError = (e: unknown, verb: string, item: ScheduleListItem): string => {
+    const err = e as { response?: { status?: number; data?: { detail?: string } } };
+    const detail = err.response?.data?.detail;
+    const status = err.response?.status;
+    return `Could not ${verb} "${item.workflow_name}"${status ? ` (HTTP ${status})` : ""}: ${detail || "request failed."}`;
+  };
+
   const togglePause = async (item: ScheduleListItem) => {
-    await axiosClient.put(`/workflows/${item.workflow_id}`, { enabled: !item.enabled });
+    setActionError(null);
+    try {
+      await axiosClient.put(`/workflows/${item.workflow_id}`, { enabled: !item.enabled });
+    } catch (e) {
+      setActionError(describeError(e, item.enabled ? "pause" : "resume", item));
+    }
     fetchSchedules();
   };
 
   const cancelSchedule = async (item: ScheduleListItem) => {
     if (!confirm(`Clear the schedule for "${item.workflow_name}"? The workflow itself stays.`)) return;
-    await axiosClient.put(`/workflows/${item.workflow_id}`, { schedule: null, enabled: false });
+    setActionError(null);
+    try {
+      await axiosClient.put(`/workflows/${item.workflow_id}`, { schedule: null, enabled: false });
+    } catch (e) {
+      setActionError(describeError(e, "cancel the schedule for", item));
+    }
     fetchSchedules();
   };
 
@@ -233,8 +258,21 @@ export default function Schedules() {
       <GroupContextIndicator />
       <div className="d-flex justify-content-between align-items-center mb-3">
         <h3 className="mb-0">Schedules</h3>
-        <Button variant="primary" onClick={openPicker}>+ Schedule a job</Button>
+        <Button
+          variant="primary"
+          onClick={openPicker}
+          disabled={viewingAllGroups}
+          title={viewingAllGroups ? allGroupsHint : undefined}
+        >
+          + Schedule a job
+        </Button>
       </div>
+
+      {actionError && (
+        <Alert variant="danger" className="small" dismissible onClose={() => setActionError(null)}>
+          {actionError}
+        </Alert>
+      )}
 
       {items === null ? (
         <p className="text-muted">Loading…</p>
@@ -273,7 +311,13 @@ export default function Schedules() {
                   <div className="text-muted small">{item.type_long_name}</div>
                 </td>
                 <td className="small">{item.summary}</td>
-                <td className="small">{formatFireTime(item.next_fires_utc[0] || null)}</td>
+                <td className="small">
+                  {item.enabled ? (
+                    formatFireTime(item.next_fires_utc[0] || null)
+                  ) : (
+                    <span className="text-muted" title="Paused schedules never fire. Resume to re-arm.">—</span>
+                  )}
+                </td>
                 <td className="small">
                   {item.last_run_id ? (
                     <a
@@ -300,14 +344,14 @@ export default function Schedules() {
                   })()}
                 </td>
                 <td>
-                  <div className="d-flex gap-1">
-                    <Button size="sm" variant="outline-primary" onClick={() => setEditing(item)}>
+                  <div className="d-flex gap-1" title={viewingAllGroups ? allGroupsHint : undefined}>
+                    <Button size="sm" variant="outline-primary" disabled={viewingAllGroups} onClick={() => setEditing(item)}>
                       Edit
                     </Button>
-                    <Button size="sm" variant="outline-secondary" onClick={() => togglePause(item)}>
+                    <Button size="sm" variant="outline-secondary" disabled={viewingAllGroups} onClick={() => togglePause(item)}>
                       {item.enabled ? "Pause" : "Resume"}
                     </Button>
-                    <Button size="sm" variant="outline-danger" onClick={() => cancelSchedule(item)}>
+                    <Button size="sm" variant="outline-danger" disabled={viewingAllGroups} onClick={() => cancelSchedule(item)}>
                       Cancel
                     </Button>
                   </div>
